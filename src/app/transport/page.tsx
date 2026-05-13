@@ -2,8 +2,8 @@
 
 import { Navbar } from '@/components/Navbar';
 import { useTheme } from '@/components/ThemeProvider';
-import { CONTRACT_VERSION } from '@/lib/contracts';
-import { mapTransportResponseToUiSections, type UiTransportSection } from '@/lib/display-models';
+import { CONTRACT_VERSION, type TransportWebhookResponse } from '@/lib/contracts';
+import { mapTransportResponseToUiSections } from '@/lib/display-models';
 import { clearPageCache, readPageCache, writePageCache } from '@/lib/page-cache';
 import { Activity, AlertTriangle, CarTaxiFront, Gauge, MapPinned, ParkingCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -26,8 +26,18 @@ type TransportSection = {
   items: TransportItem[];
 };
 
-const TRANSPORT_SECTIONS: TransportSection[] = [
-  ...mapTransportResponseToUiSections({
+type TransportSectionCache = Omit<TransportSection, 'icon'>;
+
+const getTransportIcon = (sectionId: string) =>
+  sectionId === 'taxi-locations' ? CarTaxiFront : sectionId === 'auto-parking' ? ParkingCircle : Activity;
+
+const addTransportIcons = (sections: TransportSectionCache[]): TransportSection[] =>
+  sections.map((section) => ({
+    ...section,
+    icon: getTransportIcon(section.id),
+  }));
+
+const TRANSPORT_SECTIONS_CACHE: TransportSectionCache[] = mapTransportResponseToUiSections({
     contractVersion: CONTRACT_VERSION,
     ok: true,
     traceId: 'local-transport-seed',
@@ -46,61 +56,24 @@ const TRANSPORT_SECTIONS: TransportSection[] = [
       { route: 'Singjamei to BT Road', status: 'heavy', surgeInr: 45 },
       { route: 'Porompat to Wangkhei', status: 'light', surgeInr: 0 },
     ],
-  }).map((section) => ({
-    ...section,
-    icon:
-      section.id === 'taxi-locations'
-        ? CarTaxiFront
-        : section.id === 'auto-parking'
-        ? ParkingCircle
-        : Activity,
-  })),
-];
+  });
+
+const TRANSPORT_SECTIONS: TransportSection[] = addTransportIcons(TRANSPORT_SECTIONS_CACHE);
 
 const TRANSPORT_CACHE_KEY = 'voyager:transport:v1';
 const CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
-function simulateTransportFetch(mode: string | null): Promise<UiTransportSection[]> {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      if (mode === 'error') {
-        reject(new Error('Simulated transport fetch error'));
-        return;
-      }
-      if (mode === 'empty') {
-        resolve([]);
-        return;
-      }
-      resolve(
-        mapTransportResponseToUiSections({
-          contractVersion: CONTRACT_VERSION,
-          ok: true,
-          traceId: 'simulated-transport',
-          taxis: [
-            { name: 'City Cab 24x7', etaMin: 4, fareBaseInr: 120 },
-            { name: 'Valley Ride', etaMin: 6, fareBaseInr: 140 },
-          ],
-          autoParking: [
-            { name: 'Paona Auto Stand', availability: 'high', fareTypicalInr: '50-90' },
-          ],
-          traffic: [
-            { route: 'NH-2 Connector', status: 'moderate', surgeInr: 30 },
-          ],
-        })
-      );
-    }, 650);
-  });
-}
-
 export default function TransportPage() {
   const { isLightMode } = useTheme();
   const searchParams = useSearchParams();
-  const mode = searchParams.get('state');
+  const routeFrom = searchParams.get('from')?.trim() || 'Khwairamband';
+  const routeTo = searchParams.get('to')?.trim() || 'Imphal Airport';
+  const cachedSections = readPageCache<TransportSectionCache[]>(TRANSPORT_CACHE_KEY, CACHE_MAX_AGE_MS);
   const [sections, setSections] = useState<TransportSection[]>(
-    () => readPageCache<TransportSection[]>(TRANSPORT_CACHE_KEY, CACHE_MAX_AGE_MS) ?? []
+    () => (cachedSections ? addTransportIcons(cachedSections) : [])
   );
   const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error'>(
-    () => (readPageCache<TransportSection[]>(TRANSPORT_CACHE_KEY, CACHE_MAX_AGE_MS)?.length ? 'ready' : 'loading')
+    () => (cachedSections?.length ? 'ready' : 'loading')
   );
   const [isRefreshing, setIsRefreshing] = useState<boolean>(sections.length > 0);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
@@ -113,16 +86,34 @@ export default function TransportPage() {
       }
 
       try {
-        const rawFreshData = await simulateTransportFetch(mode);
-        const freshData: TransportSection[] = rawFreshData.map((section) => ({
-          ...section,
-          icon:
-            section.id === 'taxi-locations'
-              ? CarTaxiFront
-              : section.id === 'auto-parking'
-              ? ParkingCircle
-              : Activity,
-        }));
+        const timestamp = new Date().toISOString();
+        const response = await fetch('/api/transport', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            page: 'transport',
+            userId: 'demo-user-01',
+            timestamp,
+            observability: {
+              traceId: `trace-transport-${Date.now()}`,
+              sessionId: 'sess-demo-01',
+              clientSentAt: timestamp,
+            },
+            route: {
+              from: routeFrom,
+              to: routeTo,
+            },
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error('Transport API request failed');
+        }
+
+        const raw = (await response.json()) as TransportWebhookResponse;
+        const rawFreshData = mapTransportResponseToUiSections(raw);
+        const freshData = addTransportIcons(rawFreshData);
         if (freshData.length === 0) {
           setSections([]);
           clearPageCache(TRANSPORT_CACHE_KEY);
@@ -132,7 +123,7 @@ export default function TransportPage() {
         }
 
         setSections(freshData);
-        writePageCache(TRANSPORT_CACHE_KEY, freshData);
+        writePageCache(TRANSPORT_CACHE_KEY, rawFreshData);
         setState('ready');
         setRefreshNotice(null);
       } catch {
@@ -149,7 +140,7 @@ export default function TransportPage() {
     }, 0);
 
     return () => clearTimeout(timer);
-  }, [mode, sections.length]);
+  }, [routeFrom, routeTo, sections.length]);
 
   const retryLoad = () => {
     setRefreshNotice(null);
@@ -157,7 +148,7 @@ export default function TransportPage() {
     setState('loading');
     window.setTimeout(() => {
       setSections(TRANSPORT_SECTIONS);
-      writePageCache(TRANSPORT_CACHE_KEY, TRANSPORT_SECTIONS);
+      writePageCache(TRANSPORT_CACHE_KEY, TRANSPORT_SECTIONS_CACHE);
       setState('ready');
       setIsRefreshing(false);
     }, 500);

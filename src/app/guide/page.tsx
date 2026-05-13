@@ -23,6 +23,7 @@ type ChatMessage = {
   retryPrompt?: string;
   traceId?: string;
   sources?: Array<{ title: string; url?: string }>;
+  suggestions?: string[];
   metaLabel?: string;
 };
 
@@ -140,6 +141,8 @@ export default function GuidePage() {
       const rawResponse = await postToWebhook({
         endpoint: '/api/guide',
         payload,
+        timeoutMs: 120000,
+        retries: 0,
         responseSchema: guideWebhookResponseSchema,
         telemetry: {
           traceId,
@@ -160,6 +163,7 @@ export default function GuidePage() {
           status: 'streaming',
           traceId: uiResponse.traceId,
           sources: uiResponse.sources,
+          suggestions: uiResponse.suggestions,
           metaLabel: uiResponse.metaLabel,
         },
       ]);
@@ -288,6 +292,22 @@ export default function GuidePage() {
                           }`}
                         >
                           {source.title}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {message.suggestions && message.suggestions.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {message.suggestions.map((suggestion) => (
+                        <span
+                          key={`${message.id}-${suggestion}`}
+                          className={`rounded-full px-2 py-1 text-[10px] ${
+                            isLightMode
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          }`}
+                        >
+                          {suggestion}
                         </span>
                       ))}
                     </div>

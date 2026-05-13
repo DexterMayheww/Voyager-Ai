@@ -2,13 +2,17 @@
 
 import { Navbar } from '@/components/Navbar';
 import { useTheme } from '@/components/ThemeProvider';
+import { placesWebhookResponseSchema } from '@/lib/contracts.schemas';
 import { CONTRACT_VERSION } from '@/lib/contracts';
 import { mapPlacesResponseToUiSections, type UiPlacesSection } from '@/lib/display-models';
+import { createClientTraceId, getClientSessionId, nowIso } from '@/lib/observability';
 import { clearPageCache, readPageCache, writePageCache } from '@/lib/page-cache';
+import { postToWebhook } from '@/lib/webhook-client';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { Building2, Coffee, Hotel, House, Landmark, ShoppingBag, Stethoscope, Utensils } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import type { PlacesWebhookRequest } from '@/lib/contracts';
 
 type PlaceItem = {
   name: string;
@@ -25,9 +29,10 @@ type PlaceSection = {
   accent: string;
   items: PlaceItem[];
 };
+type CachedPlaceSection = Omit<PlaceSection, 'icon'>;
 
 const ICON_BY_SECTION_ID: Record<string, React.ComponentType<{ className?: string }>> = {
-  'tourist-spots': Landmark,
+  'tourist-attraction': Landmark,
   markets: ShoppingBag,
   hotels: Hotel,
   homestays: House,
@@ -41,7 +46,7 @@ const PLACE_SECTIONS: PlaceSection[] = mapPlacesResponseToUiSections({
   ok: true,
   traceId: 'local-places-seed',
   sections: {
-    tourist_spots: [
+    tourist_attraction: [
       { name: 'Kangla Fort', area: 'Kangla', rating: 4.7 },
       { name: 'Loktak Lake Viewpoint', area: 'Moirang', rating: 4.8 },
       { name: 'Shree Govindajee Temple', area: 'Palace Compound', rating: 4.6 },
@@ -85,50 +90,77 @@ const PLACE_SECTIONS: PlaceSection[] = mapPlacesResponseToUiSections({
 const PLACES_CACHE_KEY = 'voyager:places:v1';
 const CACHE_MAX_AGE_MS = 10 * 60 * 1000;
 
-function simulatePlacesFetch(mode: string | null): Promise<UiPlacesSection[]> {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => {
-      if (mode === 'error') {
-        reject(new Error('Simulated places fetch error'));
-        return;
-      }
-      if (mode === 'empty') {
-        resolve([]);
-        return;
-      }
-      resolve(
-        mapPlacesResponseToUiSections({
-          contractVersion: CONTRACT_VERSION,
-          ok: true,
-          traceId: 'simulated-places',
-          sections: {
-            tourist_spots: [
-              { name: 'Kangla Fort', area: 'Kangla', rating: 4.7 },
-              { name: 'Loktak Lake Viewpoint', area: 'Moirang', rating: 4.8 },
-            ],
-            markets: [
-              { name: 'Ima Keithel', area: 'Khwairamband', rating: 4.8 },
-              { name: 'Paona Bazaar', area: 'Paona Road', rating: 4.3 },
-            ],
-          },
-        })
-      );
-    }, 650);
+function withIcons(sections: CachedPlaceSection[]): PlaceSection[] {
+  return sections.map((section) => ({
+    ...section,
+    icon: ICON_BY_SECTION_ID[section.id] ?? Landmark,
+  }));
+}
+
+function stripIcons(sections: PlaceSection[]): CachedPlaceSection[] {
+  return sections.map(({ icon: _icon, ...rest }) => rest);
+}
+
+async function fetchPlacesData(sessionId: string, mode: string | null): Promise<UiPlacesSection[]> {
+  if (mode === 'error') {
+    throw new Error('Simulated places fetch error');
+  }
+
+  const traceId = createClientTraceId();
+  const timestamp = nowIso();
+  const payload: PlacesWebhookRequest = {
+    contractVersion: CONTRACT_VERSION,
+    page: 'places',
+    userId: 'demo-user-01',
+    timestamp,
+    observability: {
+      traceId,
+      sessionId,
+      clientSentAt: timestamp,
+    },
+    filters: {
+      categories: ['tourist_attraction', 'markets', 'cafes'],
+      maxDistanceKm: 15,
+      context: {
+        city: 'Imphal',
+      },
+    },
+  };
+
+  const rawResponse = await postToWebhook({
+    endpoint: '/api/places',
+    payload,
+    responseSchema: placesWebhookResponseSchema,
+    telemetry: {
+      traceId,
+      sessionId,
+      page: 'places',
+    },
   });
+
+  if (mode === 'empty') return [];
+  return mapPlacesResponseToUiSections(rawResponse);
 }
 
 export default function PlacesPage() {
   const { isLightMode } = useTheme();
   const searchParams = useSearchParams();
   const mode = searchParams.get('state');
-  const [sections, setSections] = useState<PlaceSection[]>(
-    () => readPageCache<PlaceSection[]>(PLACES_CACHE_KEY, CACHE_MAX_AGE_MS) ?? []
+  const [sessionId] = useState<string>(() =>
+    typeof window === 'undefined' ? 'server-session' : getClientSessionId()
   );
-  const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error'>(
-    () => (readPageCache<PlaceSection[]>(PLACES_CACHE_KEY, CACHE_MAX_AGE_MS)?.length ? 'ready' : 'loading')
-  );
-  const [isRefreshing, setIsRefreshing] = useState<boolean>(sections.length > 0);
+  const [sections, setSections] = useState<PlaceSection[]>([]);
+  const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading');
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const cached = readPageCache<CachedPlaceSection[]>(PLACES_CACHE_KEY, CACHE_MAX_AGE_MS);
+    if (!cached?.length) return;
+    setSections(withIcons(cached));
+    setState('ready');
+    setIsRefreshing(true);
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(async () => {
@@ -138,7 +170,7 @@ export default function PlacesPage() {
       }
 
       try {
-        const rawFreshData = await simulatePlacesFetch(mode);
+        const rawFreshData = await fetchPlacesData(sessionId, mode);
         const freshData: PlaceSection[] = rawFreshData.map((section) => ({
           ...section,
           icon: ICON_BY_SECTION_ID[section.id] ?? Landmark,
@@ -152,7 +184,7 @@ export default function PlacesPage() {
         }
 
         setSections(freshData);
-        writePageCache(PLACES_CACHE_KEY, freshData);
+        writePageCache(PLACES_CACHE_KEY, stripIcons(freshData));
         setState('ready');
         setRefreshNotice(null);
       } catch {
@@ -169,7 +201,7 @@ export default function PlacesPage() {
     }, 0);
 
     return () => clearTimeout(timer);
-  }, [mode, sections.length]);
+  }, [mode, sections.length, sessionId]);
 
   const retryLoad = () => {
     setRefreshNotice(null);
@@ -177,35 +209,35 @@ export default function PlacesPage() {
     setState('loading');
     window.setTimeout(() => {
       setSections(PLACE_SECTIONS);
-      writePageCache(PLACES_CACHE_KEY, PLACE_SECTIONS);
+      writePageCache(PLACES_CACHE_KEY, stripIcons(PLACE_SECTIONS));
       setState('ready');
       setIsRefreshing(false);
     }, 500);
   };
 
   return (
-    <main className={`min-h-screen pb-32 transition-colors ${isLightMode ? 'bg-[#ECFEFF] text-[#0F172A]' : 'bg-[#050505] text-[#EDEDED]'}`}>
-      <div className={`fixed inset-0 pointer-events-none transition-all duration-500 ${
+    <main suppressHydrationWarning className={`min-h-screen pb-32 transition-colors ${isLightMode ? 'bg-[#ECFEFF] text-[#0F172A]' : 'bg-[#050505] text-[#EDEDED]'}`}>
+      <div suppressHydrationWarning className={`fixed inset-0 pointer-events-none transition-all duration-500 ${
         isLightMode
           ? 'bg-[radial-gradient(circle_at_20%_15%,#8BE9FF_0%,#6FCF97_35%,#5DA9E9_100%)] opacity-20'
           : 'bg-[radial-gradient(circle_at_50%_10%,#1B1B1B_0%,#050505_55%)]'
       }`} />
 
-      <section className="relative z-10 max-w-7xl mx-auto px-6 sm:px-10 pt-16 sm:pt-20">
+      <section suppressHydrationWarning className="relative z-10 max-w-7xl mx-auto px-6 sm:px-10 pt-16 sm:pt-20">
         <div className="w-16 h-16 bg-[#7C3AED] rounded-3xl flex items-center justify-center shadow-2xl shadow-[#7C3AED]/30 mb-6">
           <Building2 className="w-8 h-8 text-white" />
         </div>
         <h1 className="text-4xl sm:text-5xl font-serif italic tracking-tight">Places Around Imphal</h1>
-        <p className={`mt-4 max-w-2xl leading-relaxed ${isLightMode ? 'text-slate-700' : 'text-[#EDEDED]/55'}`}>
+        <p suppressHydrationWarning className={`mt-4 max-w-2xl leading-relaxed ${isLightMode ? 'text-slate-700' : 'text-[#EDEDED]/55'}`}>
           Explore curated sample listings across sightseeing, shopping, stays, food, and essential services.
         </p>
         {(isRefreshing || refreshNotice) && (
-          <p className={`mt-3 text-xs uppercase tracking-[0.12em] ${isLightMode ? 'text-sky-700' : 'text-sky-300'}`}>
+          <p suppressHydrationWarning className={`mt-3 text-xs uppercase tracking-[0.12em] ${isLightMode ? 'text-sky-700' : 'text-sky-300'}`}>
             {isRefreshing ? 'Refreshing places data in background...' : refreshNotice}
           </p>
         )}
 
-        <div className="mt-12 space-y-10">
+        <div suppressHydrationWarning className="mt-12 space-y-10">
           {state === 'loading' && (
             <>
               {PLACE_SECTIONS.slice(0, 3).map((section) => (
@@ -287,8 +319,8 @@ export default function PlacesPage() {
                     </h2>
                     <p className={`${isLightMode ? 'text-slate-600' : 'text-[#EDEDED]/50'} mt-2`}>{section.subtitle}</p>
                   </div>
-                  <div className={`w-12 h-12 rounded-2xl flex items-center justify-center ${isLightMode ? 'border border-sky-100' : 'border border-white/10'}`} style={{ backgroundColor: `${section.accent}22` }}>
-                    <Icon className="w-6 h-6" style={{ color: section.accent }} />
+                  <div className={`w-12 h-12 rounded-2xl flex items-center justify-center ${isLightMode ? 'border border-sky-100' : 'border border-white/10'}`} style={{ backgroundColor: `${section.accent}22`, color: section.accent }}>
+                    <Icon className="w-6 h-6" />
                   </div>
                 </div>
 

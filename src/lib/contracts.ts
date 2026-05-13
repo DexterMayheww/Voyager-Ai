@@ -30,8 +30,6 @@ export type HomeWebhookRequest = BaseWebhookRequest & {
   page: 'home';
   context: {
     city: string;
-    selectedCategory?: string;
-    query?: string;
   };
 };
 
@@ -42,15 +40,17 @@ export type HomeRecommendation = {
   lat: number;
   lng: number;
   distanceKm: number;
+  imageUrl?: string;
 };
 
-export type HomeWebhookResponse = BaseWebhookResponse & {
+export type HomeWebhookResponse = {
+  contractVersion: typeof CONTRACT_VERSION;
+  ok: boolean;
   recommendations: HomeRecommendation[];
-  mapStyle: 'dark-matter' | 'voyager';
 };
 
 export type PlacesCategory =
-  | 'tourist_spots'
+  | 'tourist_attraction'
   | 'markets'
   | 'hotels'
   | 'homestays'

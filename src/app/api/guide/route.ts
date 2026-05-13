@@ -7,8 +7,70 @@ type OpenAIResponse = {
   output_text?: string;
 };
 
+type N8nGuideEnvelope = {
+  json?: unknown;
+  output?: unknown;
+  data?: unknown;
+  body?: unknown;
+};
+
 const SYSTEM_PROMPT =
   'You are Voyager AI, a helpful travel assistant for Imphal, Manipur. Give practical, concise advice on places, transport, fares, food, stays, and safety. If information is uncertain, clearly say it is an estimate.';
+const GUIDE_WEBHOOK_URL = 'https://dextermayy.app.n8n.cloud/webhook/voyager-guide';
+
+function normalizeGuideResponse(raw: unknown): GuideWebhookResponse | null {
+  const direct = guideWebhookResponseSchema.safeParse(raw);
+  if (direct.success) return direct.data;
+
+  const parseInner = (value: unknown): GuideWebhookResponse | null => {
+    const parsed = guideWebhookResponseSchema.safeParse(value);
+    if (parsed.success) return parsed.data;
+
+    if (typeof value === 'string') {
+      const cleaned = value
+        .replace(/^\s*```json\s*/i, '')
+        .replace(/^\s*```\s*/i, '')
+        .replace(/\s*```\s*$/i, '')
+        .trim();
+      if (!cleaned) return null;
+      try {
+        const json = JSON.parse(cleaned) as unknown;
+        const reparsed = guideWebhookResponseSchema.safeParse(json);
+        return reparsed.success ? reparsed.data : null;
+      } catch {
+        return null;
+      }
+    }
+
+    return null;
+  };
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const parsedItem = parseInner(item);
+      if (parsedItem) return parsedItem;
+      if (item && typeof item === 'object') {
+        const envelope = item as N8nGuideEnvelope;
+        const candidates = [envelope.json, envelope.output, envelope.data, envelope.body];
+        for (const candidate of candidates) {
+          const parsedCandidate = parseInner(candidate);
+          if (parsedCandidate) return parsedCandidate;
+        }
+      }
+    }
+  }
+
+  if (raw && typeof raw === 'object') {
+    const envelope = raw as N8nGuideEnvelope;
+    const candidates = [envelope.json, envelope.output, envelope.data, envelope.body];
+    for (const candidate of candidates) {
+      const parsedCandidate = parseInner(candidate);
+      if (parsedCandidate) return parsedCandidate;
+    }
+  }
+
+  return null;
+}
 
 function buildFallbackReply(userText: string): string {
   const lower = userText.toLowerCase();
@@ -54,8 +116,6 @@ export async function POST(request: Request) {
 
     const apiKey = process.env.OPENAI_API_KEY;
     const model = 'gpt-4.1-mini';
-    const n8nGuideUrl = process.env.N8N_GUIDE_WEBHOOK_URL;
-
     console.info('[guide.request]', {
       traceId,
       sessionId,
@@ -64,9 +124,9 @@ export async function POST(request: Request) {
       queueMs: Date.now() - startedAt,
     });
 
-    if (n8nGuideUrl) {
+    try {
       const n8nResponse = await forwardToN8n({
-        endpoint: n8nGuideUrl,
+        endpoint: GUIDE_WEBHOOK_URL,
         payload: parsedBody.data,
         traceId,
         sessionId,
@@ -74,12 +134,21 @@ export async function POST(request: Request) {
       });
 
       if (n8nResponse.ok) {
-        const rawN8nJson = await n8nResponse.json();
-        const parsedN8n = guideWebhookResponseSchema.safeParse(rawN8nJson);
-        if (parsedN8n.success) {
-          return Response.json(parsedN8n.data);
+        const rawN8nText = await n8nResponse.text();
+        let rawN8nBody: unknown = rawN8nText;
+        try {
+          rawN8nBody = JSON.parse(rawN8nText) as unknown;
+        } catch {
+          rawN8nBody = rawN8nText;
+        }
+
+        const parsedN8n = normalizeGuideResponse(rawN8nBody);
+        if (parsedN8n) {
+          return Response.json(parsedN8n);
         }
       }
+    } catch {
+      // Fall through to OpenAI/local fallback if webhook is unreachable.
     }
 
     if (!apiKey) {

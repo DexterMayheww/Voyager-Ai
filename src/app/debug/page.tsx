@@ -26,7 +26,7 @@ type DebugContract = {
 const DEBUG_CONTRACTS: DebugContract[] = [
   {
     page: 'Home Page (/)',
-    webhook: 'POST https://your-n8n-domain/webhook/voyager-home',
+    webhook: 'POST https://dextermayy.app.n8n.cloud/webhook-test/location-recommendations',
     requestExample: {
       contractVersion: CONTRACT_VERSION,
       page: 'home',
@@ -39,8 +39,6 @@ const DEBUG_CONTRACTS: DebugContract[] = [
       },
       context: {
         city: 'Imphal',
-        selectedCategory: 'historical',
-        query: 'places near Kangla Fort',
       },
     },
     responseExample: {
@@ -56,13 +54,11 @@ const DEBUG_CONTRACTS: DebugContract[] = [
           distanceKm: 0.4,
         },
       ],
-      mapStyle: 'dark-matter',
-      traceId: 'n8n-home-12345',
     },
   },
   {
     page: 'Places Page (/places)',
-    webhook: 'POST https://your-n8n-domain/webhook/voyager-places',
+    webhook: 'POST https://dextermayy.app.n8n.cloud/webhook/voyager-places',
     requestExample: {
       contractVersion: CONTRACT_VERSION,
       page: 'places',
@@ -74,15 +70,18 @@ const DEBUG_CONTRACTS: DebugContract[] = [
         clientSentAt: '2026-05-13T10:16:00.000Z',
       },
       filters: {
-        categories: ['tourist_spots', 'markets', 'cafes'],
+        categories: ['tourist_attraction', 'markets', 'cafes'],
         maxDistanceKm: 15,
+        context: {
+          city: 'Imphal',
+        },
       },
     },
     responseExample: {
       contractVersion: CONTRACT_VERSION,
       ok: true,
       sections: {
-        tourist_spots: [{ name: 'Kangla Fort', area: 'Kangla', rating: 4.7 }],
+        tourist_attraction: [{ name: 'Kangla Fort', area: 'Kangla', rating: 4.7 }],
         markets: [{ name: 'Ima Keithel', area: 'Khwairamband', rating: 4.8 }],
         cafes: [{ name: 'Aurora Brew House', area: 'RIMS Road', rating: 4.5 }],
       },

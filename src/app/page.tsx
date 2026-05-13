@@ -1,6 +1,6 @@
-﻿'use client'
+'use client'
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Map, { Marker, Popup } from 'react-map-gl/maplibre';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { Navbar } from '@/components/Navbar';
@@ -8,11 +8,23 @@ import { useTheme } from '@/components/ThemeProvider';
 import Image from 'next/image';
 import { motion } from 'motion/react';
 import { Search, Sparkles } from 'lucide-react';
+import { CONTRACT_VERSION, type HomeWebhookResponse } from '@/lib/contracts';
 
 // Imphal Coordinates
 const IMPHAL_CENTER = { latitude: 24.8174, longitude: 93.9405, zoom: 14 };
 
-const RECOMMENDATIONS = [
+type RecommendationItem = {
+  id: string;
+  title: string;
+  description: string;
+  image: string;
+  lat: number;
+  lng: number;
+  category: string;
+  distanceKm: number;
+};
+
+const RECOMMENDATIONS: RecommendationItem[] = [
   {
     id: 'kangla',
     title: 'Kangla Fort',
@@ -20,7 +32,8 @@ const RECOMMENDATIONS = [
     image: 'https://picsum.photos/seed/kangla/400/300',
     lat: 24.8174,
     lng: 93.9405,
-    category: 'Historical'
+    category: 'Historical',
+    distanceKm: 0.4,
   },
   {
     id: 'imakeithel',
@@ -29,7 +42,8 @@ const RECOMMENDATIONS = [
     image: 'https://picsum.photos/seed/market/400/300',
     lat: 24.8078,
     lng: 93.9378,
-    category: 'Cultural'
+    category: 'Cultural',
+    distanceKm: 1.8,
   },
   {
     id: 'govindajee',
@@ -38,7 +52,8 @@ const RECOMMENDATIONS = [
     image: 'https://picsum.photos/seed/temple/400/300',
     lat: 24.8142,
     lng: 93.9531,
-    category: 'Religious'
+    category: 'Religious',
+    distanceKm: 1.5,
   },
   {
     id: 'rkcs',
@@ -47,7 +62,8 @@ const RECOMMENDATIONS = [
     image: 'https://picsum.photos/seed/art/400/300',
     lat: 24.8123,
     lng: 93.9324,
-    category: 'Art'
+    category: 'Art',
+    distanceKm: 1.2,
   }
 ];
 
@@ -55,7 +71,26 @@ const RECOMMENDATIONS = [
 const DARK_MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 const LIGHT_MAP_STYLE = 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json';
 
-function MapMarker({ item, onSelect }: { item: typeof RECOMMENDATIONS[0], onSelect: () => void }) {
+function imageForRecommendation(id: string): string {
+  const imageMap: Record<string, string> = {
+    kangla: 'https://picsum.photos/seed/kangla/400/300',
+    imakeithel: 'https://picsum.photos/seed/market/400/300',
+    govindajee: 'https://picsum.photos/seed/temple/400/300',
+    rkcs: 'https://picsum.photos/seed/art/400/300',
+  };
+  return imageMap[id] || `https://picsum.photos/seed/${id}/400/300`;
+}
+
+function descriptionForCategory(category: string): string {
+  const lower = category.toLowerCase();
+  if (lower.includes('histor')) return 'Historic landmark with strong local cultural significance.';
+  if (lower.includes('cultur') || lower.includes('market')) return 'A lively local spot ideal for authentic city experiences.';
+  if (lower.includes('relig')) return 'A peaceful spiritual site visited by locals and travelers.';
+  if (lower.includes('art')) return 'A notable destination featuring regional art and heritage.';
+  return 'Recommended destination based on current local suggestions.';
+}
+
+function MapMarker({ item, onSelect }: { item: RecommendationItem, onSelect: () => void }) {
   return (
     <Marker
       latitude={item.lat}
@@ -77,8 +112,61 @@ function MapMarker({ item, onSelect }: { item: typeof RECOMMENDATIONS[0], onSele
 }
 
 export default function Home_Page() {
-  const [selectedPlace, setSelectedPlace] = useState<typeof RECOMMENDATIONS[0] | null>(null);
+  const [recommendations, setRecommendations] = useState<RecommendationItem[]>(RECOMMENDATIONS);
+  const [selectedPlace, setSelectedPlace] = useState<RecommendationItem | null>(null);
   const { isLightMode } = useTheme();
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadHomeRecommendations() {
+      try {
+        const timestamp = new Date().toISOString();
+        const response = await fetch('/api/home', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contractVersion: CONTRACT_VERSION,
+            page: 'home',
+            userId: 'demo-user-01',
+            timestamp,
+            observability: {
+              traceId: `trace-home-${Date.now()}`,
+              sessionId: 'sess-demo-01',
+              clientSentAt: timestamp,
+            },
+            context: { city: 'Imphal' },
+          }),
+        });
+
+        if (!response.ok || !active) return;
+
+        const data = (await response.json()) as HomeWebhookResponse;
+        if (!data.ok || !Array.isArray(data.recommendations)) return;
+
+        const mapped: RecommendationItem[] = data.recommendations.map((item) => ({
+          id: item.id,
+          title: item.title,
+          category: item.category,
+          lat: item.lat,
+          lng: item.lng,
+          distanceKm: item.distanceKm,
+          image: imageForRecommendation(item.id),
+          description: descriptionForCategory(item.category),
+        }));
+
+        setRecommendations(mapped);
+        setSelectedPlace((prev) => (prev ? mapped.find((item) => item.id === prev.id) ?? null : null));
+      } catch {
+        // Keep static fallback recommendations on error.
+      }
+    }
+
+    loadHomeRecommendations();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <main className={`relative h-screen w-full overflow-hidden ${isLightMode ? 'bg-[#ECFEFF] text-[#0F172A]' : 'bg-[#050505]'}`}>
@@ -134,7 +222,7 @@ export default function Home_Page() {
           style={{ width: '100%', height: '100%' }}
           mapStyle={isLightMode ? LIGHT_MAP_STYLE : DARK_MAP_STYLE}
         >
-          {RECOMMENDATIONS.map((point) => (
+          {recommendations.map((point) => (
             <MapMarker
               key={point.id}
               item={point}
@@ -165,7 +253,7 @@ export default function Home_Page() {
                 </div>
                 <div className="p-4">
                   <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-[#7C3AED] mb-2 block">
-                    {selectedPlace.category} - 0.4 KM AWAY
+                    {selectedPlace.category} - {selectedPlace.distanceKm.toFixed(1)} KM AWAY
                   </span>
                   <h3 className="text-xl font-serif italic text-[#EDEDED] leading-tight mb-2">
                     {selectedPlace.title}
@@ -186,7 +274,7 @@ export default function Home_Page() {
       {/* Recommendations Slider Overlay */}
       <div className="absolute bottom-36 left-0 right-0 z-10 pointer-events-none">
         <div className="max-w-7xl mx-auto px-10 overflow-x-auto flex justify-center gap-4 pb-6 no-scrollbar pointer-events-auto">
-          {RECOMMENDATIONS.map((item, idx) => (
+          {recommendations.map((item, idx) => (
             <motion.div
               key={item.id}
               initial={{ opacity: 0, y: 20 }}
@@ -236,4 +324,3 @@ export default function Home_Page() {
     </main>
   );
 }
-

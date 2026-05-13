@@ -24,9 +24,9 @@ const PLACES_META: Record<
   PlacesCategory,
   { id: string; title: string; subtitle: string; accent: string }
 > = {
-  tourist_spots: {
-    id: 'tourist-spots',
-    title: 'Popular Tourist Spots',
+  tourist_attraction: {
+    id: 'tourist-attraction',
+    title: 'Popular Tourist Attractions',
     subtitle: 'Must-visit highlights for first-time explorers.',
     accent: '#7C3AED',
   },
@@ -150,6 +150,7 @@ export type UiGuideAssistantMessage = {
   content: string;
   traceId: string;
   sources: Array<{ title: string; url?: string }>;
+  suggestions: string[];
   metaLabel?: string;
 };
 
@@ -165,6 +166,7 @@ export function mapGuideResponseToUiMessage(
     content: raw.reply.trim(),
     traceId: raw.traceId,
     sources: raw.sources ?? [],
+    suggestions: raw.suggestions ?? [],
     metaLabel: metaParts.length > 0 ? metaParts.join(' - ') : undefined,
   };
 }
