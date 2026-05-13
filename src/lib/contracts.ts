@@ -63,6 +63,9 @@ export type PlacesWebhookRequest = BaseWebhookRequest & {
   filters: {
     categories?: PlacesCategory[];
     maxDistanceKm?: number;
+    context?: {
+      city: string;
+    };
   };
 };
 
